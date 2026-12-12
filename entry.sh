@@ -11,7 +11,7 @@ echo "=== $(date '+%F %T') session start ==="
 # /usr/bin/crond
 #
 # 如果要跑前台命令，记得加 &，或者它自身会 daemon 化，否则会卡住下面这行。
-/root/.local/bin/magpie serve --web >/root/magpie.log 2>&1 &
+MAGPIE_WEB_KEY=magpie-magpie-magpie /root/.local/bin/magpie serve --web >/dev/null 2>&1 &
 
 # 保持会话存活，不要删除
 exec sleep infinity
