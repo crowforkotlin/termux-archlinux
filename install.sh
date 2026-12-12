@@ -125,8 +125,9 @@ if [ "$SKIP_CONTAINER" = 0 ]; then
 fi
 
 mkdir -p "$HOME_DIR/bin" "$HOME_DIR/.termux/boot"
+# archctl 装到 $PREFIX/bin（Termux 默认 PATH）；顺手清掉旧版的 ~/bin/archctl
 rm -f "$HOME_DIR/bin/archctl" "$HOME_DIR/.termux/boot/10-arch.sh"
-cp -f "$SRC_DIR/archctl" "$HOME_DIR/bin/archctl"
+cp -f "$SRC_DIR/archctl" "$PREFIX/bin/archctl"
 cp -f "$SRC_DIR/10-arch.sh" "$HOME_DIR/.termux/boot/10-arch.sh"
 
 if [ "$FORCE" = 1 ] || [ ! -f "$HOME_DIR/bin/entry.sh" ]; then
@@ -137,7 +138,7 @@ else
   echo "保留已有 ~/bin/entry.sh（--force 可覆盖）"
 fi
 
-chmod 755 "$HOME_DIR/bin/archctl" "$HOME_DIR/bin/entry.sh" \
+chmod 755 "$PREFIX/bin/archctl" "$HOME_DIR/bin/entry.sh" \
           "$HOME_DIR/.termux/boot/10-arch.sh"
 
 cat <<'EOF'

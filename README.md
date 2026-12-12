@@ -7,7 +7,7 @@
 | 文件 | 放在手机哪里 | 作用 |
 |---|---|---|
 | `install.sh` | 仓库根目录 | 一键安装/更新，见下 |
-| `archctl` | `~/bin/archctl` | 启动/停止/暂停/恢复/查状态 |
+| `archctl` | `$PREFIX/bin/archctl` | 启动/停止/暂停/恢复/查状态 |
 | `entry.sh` | `~/bin/entry.sh` | 会话启动时在 Arch 内执行的命令 |
 | `10-arch.sh` | `~/.termux/boot/10-arch.sh` | 开机由 Termux:Boot 执行，调 `archctl start` |
 
@@ -69,10 +69,10 @@ pacman -Syu
 ```bash
 termux-setup-storage      # 之前授权过可跳过
 mkdir -p ~/bin ~/.termux/boot
-cp ~/storage/downloads/termux-arch/archctl ~/bin/
+cp ~/storage/downloads/termux-arch/archctl "$PREFIX/bin/"
 cp ~/storage/downloads/termux-arch/entry.sh ~/bin/
 cp ~/storage/downloads/termux-arch/10-arch.sh ~/.termux/boot/
-chmod +x ~/bin/archctl ~/bin/entry.sh ~/.termux/boot/10-arch.sh
+chmod +x "$PREFIX/bin/archctl" ~/bin/entry.sh ~/.termux/boot/10-arch.sh
 ```
 
 电脑上重新推送（可选，在本仓库目录里执行）：
@@ -96,6 +96,7 @@ archctl log       # 看 /root/entry.log
 ```
 
 - `entry.sh` 里的常驻服务写在 `exec sleep infinity` 之前；跑前台命令要加 `&`。改完 `archctl restart` 生效。
+- `archctl` 装在 `$PREFIX/bin`（Termux 默认 PATH 里），任意目录直接敲；`entry.sh` 仍在 `~/bin`。
 - 脚本每次 `start` 会把 `~/bin/entry.sh` 复制进容器的 `/root/entry.sh`，容器里不用单独改。
 - **不要手动 `kill proot`**：proot 会忽略 SIGTERM/SIGINT/SIGHUP，`kill -9` 还会留下孤儿进程。停止只用 `archctl stop`（内部走 `proot-distro kill`，自动升级信号）。
 
@@ -153,5 +154,5 @@ adb shell settings put global settings_enable_monitor_phantom_procs true
 ```bash
 archctl stop
 proot-distro remove archlinuxarm
-rm -f ~/bin/archctl ~/bin/entry.sh ~/.termux/boot/10-arch.sh
+rm -f "$PREFIX/bin/archctl" ~/bin/entry.sh ~/.termux/boot/10-arch.sh
 ```
