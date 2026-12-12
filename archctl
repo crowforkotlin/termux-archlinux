@@ -1,0 +1,202 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# archctl — 管理 Termux 里的 Arch Linux ARM 后台会话
+# 用法: archctl start|stop|pause|resume|restart|status|shell|exec|log
+set -u
+
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
+DISTRO="archlinuxarm"
+ENTRY="$HOME_DIR/bin/entry.sh"
+PD="$PREFIX/bin/proot-distro"
+ROOTFS="$PREFIX/var/lib/proot-distro/containers/$DISTRO/rootfs"
+WAKE_LOCK="$PREFIX/bin/termux-wake-lock"
+WAKE_UNLOCK="$PREFIX/bin/termux-wake-unlock"
+
+export PATH="$PREFIX/bin:$PATH"
+export TERMUX__PREFIX="${TERMUX__PREFIX:-$PREFIX}"
+export TERMUX__HOME="${TERMUX__HOME:-$HOME_DIR}"
+export PD_FORCE_NO_COLORS=1
+
+usage() {
+  cat <<'EOF'
+用法: archctl <命令>
+
+  start    启动 Arch 后台会话（开机脚本调用的就是它）
+  stop     结束 Arch 的所有会话（整个进程树）
+  pause    暂停：SIGSTOP 冻结，保留内存和进程状态
+  resume   恢复：SIGCONT 解冻
+  restart  stop + start
+  status   查看状态：运行中 / 已暂停 / 未运行
+  shell    进入 Arch 交互 shell（exit 退出）
+  exec CMD 在 Arch 中执行一条命令，如 archctl exec uname -a
+  log      查看 /root/entry.log 的最后 80 行
+EOF
+}
+
+session_pids() {
+  [ -x "$PD" ] || return 0
+  # ps 的表格输出走 stderr，所以 2>&1；按容器名过滤
+  "$PD" ps 2>&1 | while read -r p c _; do
+    case "$p" in ''|*[!0-9]*) continue ;; esac
+    [ "$c" = "$DISTRO" ] && printf '%s\n' "$p"
+  done
+}
+
+is_paused() {
+  local pids p st
+  pids=$(session_pids)
+  [ -n "$pids" ] || return 1
+  for p in $pids; do
+    st=$(sed 's/^.*) //' "/proc/$p/stat" 2>/dev/null | cut -d' ' -f1)
+    [ "$st" = "T" ] || return 1
+  done
+  return 0
+}
+
+cmd_start() {
+  local pids i hits
+  [ -x "$PD" ] || { echo "未安装 proot-distro，请先: pkg install proot-distro" >&2; return 1; }
+  pids=$(session_pids)
+  if [ -n "$pids" ]; then
+    echo "已在运行 (PID: $(printf '%s ' $pids))"
+    return 0
+  fi
+  [ -d "$ROOTFS" ] || {
+    echo "容器 $DISTRO 不存在，请先运行:" >&2
+    echo "  proot-distro install arfshl/archlinuxarm" >&2
+    return 1
+  }
+  [ -f "$ENTRY" ] || { echo "缺少入口脚本 $ENTRY" >&2; return 1; }
+
+  # entry.sh 以 ~/bin 下的版本为准，每次 start 同步进容器
+  mkdir -p "$ROOTFS/root"
+  cp --remove-destination "$ENTRY" "$ROOTFS/root/entry.sh"
+  chmod 755 "$ROOTFS/root/entry.sh"
+
+  [ -x "$WAKE_LOCK" ] && "$WAKE_LOCK" >/dev/null 2>&1
+  "$PD" login -d "$DISTRO" -- bash /root/entry.sh
+
+  # 连续两次看到会话才算启动成功，避免入口脚本立刻报错时的误判
+  hits=0
+  for i in $(seq 1 20); do
+    pids=$(session_pids)
+    if [ -n "$pids" ]; then
+      hits=$((hits + 1))
+      if [ "$hits" -ge 2 ]; then
+        echo "已启动 (PID: $(printf '%s ' $pids))"
+        return 0
+      fi
+    else
+      hits=0
+    fi
+    sleep 0.5
+  done
+
+  [ -x "$WAKE_UNLOCK" ] && "$WAKE_UNLOCK" >/dev/null 2>&1
+  echo "启动失败。手动排查:" >&2
+  echo "  proot-distro login $DISTRO -- bash /root/entry.sh" >&2
+  return 1
+}
+
+cmd_stop() {
+  local pids i
+  [ -x "$PD" ] || { echo "未安装 proot-distro" >&2; return 1; }
+  pids=$(session_pids)
+  if [ -z "$pids" ]; then
+    [ -x "$WAKE_UNLOCK" ] && "$WAKE_UNLOCK" >/dev/null 2>&1
+    echo "未运行"
+    return 0
+  fi
+
+  # 若正处于 SIGSTOP，先解冻，否则 SIGTERM 无法被处理
+  "$PD" kill -s CONT "$DISTRO" >/dev/null 2>&1
+  "$PD" kill "$DISTRO"
+
+  for i in $(seq 1 20); do
+    pids=$(session_pids)
+    [ -z "$pids" ] && break
+    sleep 0.25
+  done
+
+  [ -x "$WAKE_UNLOCK" ] && "$WAKE_UNLOCK" >/dev/null 2>&1
+  if [ -n "$pids" ]; then
+    echo "仍有进程存活，可尝试: proot-distro kill --signal KILL --all" >&2
+    return 1
+  fi
+  echo "已停止"
+}
+
+cmd_pause() {
+  local pids
+  pids=$(session_pids)
+  [ -n "$pids" ] || { echo "未运行"; return 1; }
+  if is_paused; then
+    echo "已处于暂停状态"
+    return 0
+  fi
+  "$PD" kill -s STOP "$DISTRO" || return 1
+  [ -x "$WAKE_UNLOCK" ] && "$WAKE_UNLOCK" >/dev/null 2>&1
+  echo "已暂停（进程冻结，内存保留，不占 CPU）"
+}
+
+cmd_resume() {
+  local pids
+  pids=$(session_pids)
+  [ -n "$pids" ] || { echo "未运行"; return 1; }
+  "$PD" kill -s CONT "$DISTRO" || return 1
+  [ -x "$WAKE_LOCK" ] && "$WAKE_LOCK" >/dev/null 2>&1
+  echo "已恢复"
+}
+
+cmd_restart() {
+  cmd_stop || return 1
+  cmd_start
+}
+
+cmd_status() {
+  local pids
+  pids=$(session_pids)
+  if [ -z "$pids" ]; then
+    echo "未运行"
+  elif is_paused; then
+    echo "已暂停 (PID: $(printf '%s ' $pids))"
+  else
+    echo "运行中 (PID: $(printf '%s ' $pids))"
+  fi
+}
+
+cmd_shell() {
+  [ -x "$PD" ] || { echo "未安装 proot-distro" >&2; return 1; }
+  exec "$PD" login "$DISTRO"
+}
+
+cmd_exec() {
+  [ $# -gt 0 ] || { echo "用法: archctl exec <命令> [参数...]" >&2; return 2; }
+  [ -x "$PD" ] || { echo "未安装 proot-distro" >&2; return 1; }
+  "$PD" login "$DISTRO" -- "$@"
+}
+
+cmd_log() {
+  local log="$ROOTFS/root/entry.log"
+  if [ -f "$log" ]; then
+    tail -n 80 "$log"
+  else
+    echo "暂无日志: $log"
+  fi
+}
+
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  start)   cmd_start ;;
+  stop)    cmd_stop ;;
+  pause)   cmd_pause ;;
+  resume)  cmd_resume ;;
+  restart) cmd_restart ;;
+  status)  cmd_status ;;
+  shell)   cmd_shell ;;
+  exec)    cmd_exec "$@" ;;
+  log)     cmd_log ;;
+  ""|help|-h|--help) usage ;;
+  *) echo "未知命令: $cmd" >&2; usage; exit 2 ;;
+esac
